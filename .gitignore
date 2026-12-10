@@ -1,0 +1,7 @@
+sessions/
+tmp/
+auth.json
+models-store.json
+npm/
+trust.json
+*.log

@@ -1,0 +1,3 @@
+#!/bin/sh
+# One tool: bash (images are returned when stdout is an image).
+exec pi --tools bash "$@"
