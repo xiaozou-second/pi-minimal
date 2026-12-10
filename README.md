@@ -50,6 +50,10 @@ Then start pi (or `~/.pi/agent/bin/pi-mini`). Restart any running session — ex
   disabled unless enabled in `notify.json`.
 - `subagent` spawns `pi` with the agent's tool allowlist, so the bundled personas use `bash`.
 
+## License
+
+MIT — see [LICENSE](LICENSE).
+
 ## Uninstall
 
 Delete the three files under `extensions/`, `bin/pi-mini*` and the `defaultTools` key from
