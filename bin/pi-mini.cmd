@@ -1,2 +1,2 @@
 @echo off
-pi --tools bash %*
+pi --tools bash,img %*

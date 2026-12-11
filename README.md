@@ -1,31 +1,30 @@
 # pi-minimal
 
-A minimal [pi](https://pi.dev) setup: **one tool (`bash`), a tiny system prompt**.
-Prompt overhead drops from ~1.5k to ~380 tokens per request (measured with an empty
-project and the same model).
+A minimal [pi](https://pi.dev) setup: **stock `bash` plus a 24-line `img` helper, a tiny
+system prompt**. Prompt overhead drops from ~1.5k to ~380 tokens per request (measured with
+an empty project and the same model).
 
-Everything the shell prints is returned as-is; if stdout is an image (PNG/JPEG/GIF/WEBP/BMP),
-the tool returns it as an image for vision-capable models.
+`img` reuses pi's `read` pipeline and returns the picture only when the path is an image, so
+vision-capable models can still look at screenshots without a general read tool.
 
 ## Files
 
 | Path | Purpose |
 | --- | --- |
-| `settings.json` | `defaultTools: ["bash"]` — only the bash tool is enabled |
+| `settings.json` | `defaultTools: ["bash", "img"]` — nothing else is enabled |
 | `extensions/zz-use-bash-only.ts` | Replaces the system prompt with `use bash to do everything.` plus addendum, `AGENTS.md` files, skills list and cwd |
-| `extensions/bash.ts` | Single `bash` tool: argv/stdin/env transport, 50 MB stdout cap, image stdout, optional `timeout` (seconds) |
-| `extensions/bash-default-timeout.ts` | Applies a 600 s default timeout when the call omits one (`PI_BASH_DEFAULT_TIMEOUT`, `0` disables) |
+| `extensions/tools.ts` | The `img` tool: images through pi's read pipeline, a one-line note for anything else |
 | `extensions/web.ts` | One `web` tool: search or fetch a URL (keyless Exa MCP, Bing RSS fallback); `PI_WEB_EXA_URL` / `PI_WEB_SEARCH_URL` override the endpoints |
 | `extensions/plan-mode/` | Read-only plan mode (`/plan`, Ctrl+Alt+P) with a bash allowlist |
 | `extensions/subagent/` | Opt-in `subagent` tool (`/sub`, `/subagent`); stays out of requests until invoked |
-| `extensions/notify.ts` + `notify.json` | Settle/ask notifications (terminal, desktop, bell or sound); `/notify-test` |
+| `extensions/notify.ts` + `notify.json` | Settle/ask cues: blinking footer, taskbar flash, terminal, desktop, bell or sound; `/notify-test` |
 | `extensions/done-line.ts` | Elapsed-time line printed when a reply finishes |
 | `agents/` | Subagent personas (planner, reviewer, scout, worker), all restricted to `bash` |
-| `bin/pi-mini` | Launcher: `pi --tools bash "$@"` |
+| `bin/pi-mini` | Launcher: `pi --tools bash,img "$@"` |
 
 ## Install
 
-Requires pi >= 1.9.0.
+Requires pi >= 1.9.1.
 
 ```sh
 git clone https://github.com/xiaozou-second/pi-minimal
@@ -40,14 +39,15 @@ Then start pi (or `~/.pi/agent/bin/pi-mini`). Restart any running session — ex
 
 ## Notes
 
-- The image path needs a model with image input. Without one the tool returns a short note instead.
-- `bash.ts` picks the transport from pi's `getShellConfig()`, so Git Bash on Windows (`env`),
-  older WSL (`stdin`) and plain POSIX bash (`argv`) all work.
+- `bash` is pi's built-in tool: transport, paths and limits are whatever pi already does.
+- `img` needs a model with image input. Without one it returns a short note instead.
 - Nothing here reads your config: no provider/model selection, no theme, no notifications.
   Add your own `settings.json` keys on top after copying.
-- Long commands: pass `timeout` (seconds) to override the 600 s cap.
-- Notifications on Linux use `notify-send` / `canberra-gtk-play` / `paplay`; other channels stay
-  disabled unless enabled in `notify.json`.
+- `notify.json` picks the channels. On by default: the footer blink (`status`), the Windows
+  taskbar flash (`taskbar`) and the sound; terminal, desktop, bell and `ui` stay off.
+  The sound plays `C:\Windows\Media\Windows Notify System Generic.wav` on Windows —
+  `[console]::beep` is silent under ConPTY.
+- Notifications on Linux use `notify-send` / `canberra-gtk-play` / `paplay`.
 - `subagent` spawns `pi` with the agent's tool allowlist, so the bundled personas use `bash`.
 
 ## License
@@ -56,5 +56,4 @@ MIT — see [LICENSE](LICENSE).
 
 ## Uninstall
 
-Delete the three files under `extensions/`, `bin/pi-mini*` and the `defaultTools` key from
-`settings.json`.
+Delete `extensions/`, `bin/pi-mini*` and the `defaultTools` key from `settings.json`.

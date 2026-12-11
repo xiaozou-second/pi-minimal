@@ -4,4 +4,5 @@ auth.json
 models-store.json
 npm/
 trust.json
+node_modules/
 *.log

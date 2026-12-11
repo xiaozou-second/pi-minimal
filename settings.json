@@ -1,5 +1,6 @@
 {
   "defaultTools": [
-    "bash"
+    "bash",
+    "img"
   ]
 }
