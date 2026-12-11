@@ -1,19 +1,19 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-type Channels = { terminal: boolean; desktop: boolean; bell: boolean; sound: boolean; ui: boolean };
+type Channels = { terminal: boolean; desktop: boolean; bell: boolean; sound: boolean; ui: boolean; status: boolean; taskbar: boolean };
 
 const DEFAULT_CONFIG = {
   enabled: true,
   onlyWhenInteractive: true,
   title: "π",
   body: "",
-  channels: { terminal: false, desktop: false, bell: true, sound: false, ui: false } as Channels,
+  channels: { terminal: false, desktop: false, bell: true, sound: false, ui: false, status: true, taskbar: true } as Channels,
   bell: { repeat: 3, intervalMs: 250 },
-  sound: { frequencyHz: 880, durationMs: 180, repeat: 3, intervalMs: 140 },
+  sound: { repeat: 3, intervalMs: 140 },
   events: { settle: true, compact: true, ask: true },
   attentionTools: ["ask_user", "askuser", "question", "approval", "approve", "permission", "confirm"],
 };
@@ -99,16 +99,17 @@ async function sendDesktop(title: string, body: string): Promise<boolean> {
 }
 
 async function playSound(config: Config): Promise<boolean> {
-  const { frequencyHz, durationMs, intervalMs } = config.sound;
+  const { intervalMs } = config.sound;
   const repeat = Math.max(1, Math.trunc(config.sound.repeat));
   if (process.platform === "win32") {
-    // Original plain console beep; repeat three times.
-    const steps: string[] = [];
+    // [console]::beep is silent under ConPTY and when the console is detached, so play a media file.
+    const wav = "'C:\\Windows\\Media\\Windows Notify System Generic.wav'";
+    let played = true;
     for (let i = 0; i < repeat; i++) {
-      steps.push(`[console]::beep(${frequencyHz}, ${durationMs})`);
-      if (i < repeat - 1) steps.push(`Start-Sleep -Milliseconds ${intervalMs}`);
+      played = (await run("powershell.exe", ["-NoProfile", "-Command", `(New-Object Media.SoundPlayer ${wav}).PlaySync()`])) && played;
+      if (i < repeat - 1) await sleep(intervalMs);
     }
-    return run("powershell.exe", ["-NoProfile", "-Command", steps.join("; ")]);
+    return played;
   }
   if (process.platform === "darwin") {
     for (let i = 0; i < repeat; i++) {
@@ -127,9 +128,102 @@ async function playSound(config: Config): Promise<boolean> {
   return true;
 }
 
+const STATUS_KEY = "notify-waiting";
+const BLINK_MS = 600;
+/** One helper launch per burst; a prompt and a settle never double-flash. */
+const FLASH_COOLDOWN_MS = 2_000;
+
+let blinkTimer: ReturnType<typeof setInterval> | undefined;
+let lastFlashAt = 0;
+
+/** Stop the blinking footer and drop its row. */
+function stopWaiting(ctx?: ExtensionContext): void {
+  if (blinkTimer === undefined) return;
+  clearInterval(blinkTimer);
+  blinkTimer = undefined;
+  try {
+    ctx?.ui.setStatus(STATUS_KEY, undefined);
+  } catch {
+    // A shut-down session no longer owns a footer.
+  }
+}
+
+/** Blink "waiting for your reply" in the footer until the next user input. */
+function startWaiting(ctx: ExtensionContext): void {
+  if (!ctx.hasUI) return;
+  stopWaiting(ctx);
+  const label = ctx.ui.theme.fg("error", "🔔 waiting for you");
+  let lit = true;
+  const draw = (): void => {
+    try {
+      ctx.ui.setStatus(STATUS_KEY, lit ? label : "");
+    } catch {
+      stopWaiting();
+      return;
+    }
+    lit = !lit;
+  };
+  draw();
+  blinkTimer = setInterval(draw, BLINK_MS);
+  (blinkTimer as { unref?: () => void }).unref?.();
+}
+
+/** PowerShell that flashes the first ancestor window: the terminal in a TUI run. */
+function flashCommand(): string {
+  return `$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -Namespace PiNotify -Name Window -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; } [DllImport("user32.dll")] public static extern bool FlashWindowEx(ref FLASHWINFO pfwi);'
+$cursor = ${process.pid}
+$handle = [IntPtr]::Zero
+for ($hop = 0; $hop -lt 8 -and $cursor -gt 0 -and $handle -eq [IntPtr]::Zero; $hop++) {
+  $process = Get-Process -Id $cursor
+  if ($null -eq $process) { break }
+  if ($process.MainWindowHandle -ne 0) { $handle = $process.MainWindowHandle; break }
+  $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$cursor"
+  $cursor = if ($null -eq $parent) { 0 } else { [int]$parent.ParentProcessId }
+}
+if ($handle -eq [IntPtr]::Zero) { exit 0 }
+$info = New-Object 'PiNotify.Window+FLASHWINFO'
+$info.cbSize = [uint32][System.Runtime.InteropServices.Marshal]::SizeOf([type]'PiNotify.Window+FLASHWINFO')
+$info.hwnd = $handle
+$info.dwFlags = [uint32]3
+$info.uCount = [uint32]3
+$info.dwTimeout = [uint32]0
+[void][PiNotify.Window]::FlashWindowEx([ref]$info)
+exit 0`;
+}
+
+/** Blink the terminal's taskbar button so other applications show the alert. */
+function flashTaskbar(): void {
+  if (process.platform !== "win32") return;
+  const now = Date.now();
+  if (now - lastFlashAt < FLASH_COOLDOWN_MS) return;
+  lastFlashAt = now;
+  try {
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", flashCommand()], {
+      stdio: "ignore",
+      windowsHide: true,
+      detached: true,
+    });
+    child.unref();
+  } catch {
+    // A machine that blocks the helper keeps the chime and the footer blink.
+  }
+}
+
 async function notify(config: Config, ctx: ExtensionContext): Promise<string[]> {
   const { title, body, channels } = config;
   const done: string[] = [];
+
+  // The visible cues go first: the chime below waits on a helper process.
+  if (channels.status) {
+    startWaiting(ctx);
+    done.push("status");
+  }
+
+  if (channels.taskbar) {
+    flashTaskbar();
+    done.push("taskbar");
+  }
 
   if (channels.terminal) {
     const seq = process.env.KITTY_WINDOW_ID
@@ -192,6 +286,24 @@ export default function (pi: ExtensionAPI) {
     if (!config.events.ask || !active(config, ctx)) return;
     if (!wantsAttention(config, event.toolName)) return;
     void notify(config, ctx);
+  });
+
+  // Any user message is the acknowledgement; a new run clears a stale blink too.
+  pi.on("input", async (_event, ctx) => {
+    stopWaiting(ctx);
+  });
+
+  pi.on("agent_start", async (_event, ctx) => {
+    stopWaiting(ctx);
+  });
+
+  // An answered prompt resumes the run, so its blink must not outlive the dialog.
+  pi.on("tool_result", async (_event, ctx) => {
+    stopWaiting(ctx);
+  });
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    stopWaiting(ctx);
   });
 
   pi.registerCommand("notify-test", {

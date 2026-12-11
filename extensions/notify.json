@@ -8,15 +8,15 @@
     "desktop": false,
     "bell": false,
     "sound": true,
-    "ui": false
+    "ui": false,
+    "status": true,
+    "taskbar": true
   },
   "bell": {
     "repeat": 3,
     "intervalMs": 250
   },
   "sound": {
-    "frequencyHz": 880,
-    "durationMs": 220,
     "repeat": 1,
     "intervalMs": 140
   },
